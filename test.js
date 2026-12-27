@@ -2,6 +2,7 @@
 
 const {
 	ifError,
+	rejects,
 	strictEqual,
 	partialDeepStrictEqual,
 } = require('node:assert/strict')
@@ -434,6 +435,56 @@ test('opt.etag', async () => {
 	const e = etag('foo')
 	const {res} = await fetch(BUF, {}, {etag: e})
 	strictEqual(res.headers['etag'], e)
+})
+
+test('awaits getETag before handling conditional requests', async () => {
+	const {res} = await fetch(BUF, {headers: {'if-none-match': '"async"'}}, {
+		etag: null,
+		getETag: async (body) => {
+			strictEqual(body, BUF)
+			return '"async"'
+		},
+	})
+	strictEqual(res.statusCode, 304)
+	strictEqual(res.headers.etag, '"async"')
+})
+
+test('getETag uses the selected bytes without sharing custom tags', async () => {
+	const input = Buffer.from(BUF)
+	const req = {headers: {'accept-encoding': 'gzip'}}
+	const opts = {unmutatedBuffers: true}
+	const getETag = async (body) => {
+		strictEqual(body.equals(BUF_GZIP), true)
+		return '"custom"'
+	}
+
+	const first = await fetch(input, req, {...opts, getETag})
+	strictEqual(first.res.headers.etag, '"custom"')
+	const second = await fetch(input, req, opts)
+	strictEqual(second.res.headers.etag, etag(BUF_GZIP))
+	const third = await fetch(input, req, {...opts, getETag})
+	strictEqual(third.res.headers.etag, '"custom"')
+})
+
+test('explicit tags take precedence over getETag', async () => {
+	const getETag = async () => { throw new Error('unexpected getETag call') }
+	const plain = await fetch(BUF, {}, {etag: '"plain"', getETag})
+	strictEqual(plain.res.headers.etag, '"plain"')
+	const encoded = await fetch(BUF, {headers: {'accept-encoding': 'gzip'}}, {
+		getETag,
+		gzip: async () => ({compressedBuffer: BUF_GZIP, compressedEtag: '"encoded"'}),
+	})
+	strictEqual(encoded.res.headers.etag, '"encoded"')
+})
+
+test('getETag may omit the tag or reject', async () => {
+	const {res} = await fetch(BUF, {}, {etag: null, getETag: async () => null})
+	strictEqual(res.headers.etag, undefined)
+	await rejects(fetch(BUF, {}, {etag: null, getETag: async () => 42}), TypeError)
+	await rejects(fetch(BUF, {}, {
+		etag: null,
+		getETag: async () => { throw new Error('tag failed') },
+	}), /tag failed/)
 })
 
 test('opt.cacheControl, opt.maxAge, opt.immutable', async () => {

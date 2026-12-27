@@ -96,7 +96,8 @@ async serveBuffer(req, res, buf, opt = {})
 {
 	contentType: 'application/octet-stream',
 	timeModified: new Date(),
-	etag: require('etag')(buf),
+	etag: null,
+	getETag: null, // or an async function receiving the selected Buffer
 
 	gzip: true, // or `false` or `async (buf) => ({compressedBuffer, compressedEtag})`
 	gzipMaxSize: 10 * 1024 * 1024, // 10mb
@@ -104,7 +105,8 @@ async serveBuffer(req, res, buf, opt = {})
 	brotliCompressMaxSize: 512 * 1024, // 512kb
 	zstdCompress: true, // or `false` or `async (buf) => ({compressedBuffer, compressedEtag})`
 	zstdCompressMaxSize: 10 * 1024 * 1024, // 10mb
-	// Assume that Buffers passed in as `buf` never get mutated? If `true`, each compressed buffer & compressed ETag will be cached as long as the buffer instance exists.
+	// Cache compressed bytes and their built-in ETags while the input Buffer exists.
+	// Enable only if the Buffer never changes.
 	unmutatedBuffers: false,
 
 	cacheControl: true, // send cache-control header?
@@ -116,7 +118,19 @@ async serveBuffer(req, res, buf, opt = {})
 }
 ```
 
-`cb` will be called once the response headers and body (if applicable) have been sent.
+### Asynchronous ETags
+
+Pass `getETag` to delegate tag computation, for example to a worker pool.
+It receives the complete Buffer after content negotiation, before conditional
+requests and byte ranges are evaluated. Treat this Buffer as read-only. When
+using a worker, avoid transferring its underlying ArrayBuffer because the
+response still needs those bytes. Return a quoted ETag string or `null` to omit
+the tag. A rejected promise rejects `serveBuffer()`.
+
+An explicit `etag` takes precedence for the original Buffer. A custom compressor
+can supply its own `compressedEtag` for the encoded Buffer. Otherwise, when
+`getETag` is set, the built-in compressors skip their synchronous ETag calculation.
+The result of `getETag` is never cached, even with `unmutatedBuffers`.
 
 
 ## Related
