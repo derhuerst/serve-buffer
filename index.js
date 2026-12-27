@@ -11,25 +11,29 @@ const pGzip = promisify(gzip)
 const pBrotliCompress = promisify(brotliCompress)
 const pZstdCompress = promisify(zstdCompress)
 
-const compression = (compress, name, maxSize, unmutatedBuffers, cache) => {
+const compression = (compress, name, maxSize, {unmutatedBuffers, getETag}, cache) => {
 	return async (buf) => {
 		if (buf.length > maxSize) {
 			debugCompression(`buffer is larger than ${maxSize} (${buf.length}), skipping compression`)
 			return {compressedBuffer: null, compressedEtag: null}
 		}
-		if (unmutatedBuffers && cache.has(buf)) return cache.get(buf)
+		let entry = unmutatedBuffers && cache.get(buf)
+		if (!entry) {
+			const t0 = performance.now()
+			const compressedBuffer = await compress(buf)
+			debugCompression(`${name}-compressed in ${(performance.now() - t0).toFixed(1)}ms`)
+			entry = {compressedBuffer, compressedEtag: null}
+			if (unmutatedBuffers) cache.set(buf, entry)
+		}
 
-		const t0 = performance.now()
-		const compressedBuffer = await compress(buf)
-		const t1 = performance.now()
-		// todo: is there an async version of this?
-		const compressedEtag = computeEtag(compressedBuffer)
-		const t2 = performance.now()
-		debugCompression(`${name}-compressed in ${(t1 - t0).toFixed(1)}ms, computed ETag in ${(t2 - t1).toFixed(1)}ms`)
-
-		const res = {compressedBuffer, compressedEtag}
-		if (unmutatedBuffers) cache.set(buf, res)
-		return res
+		// Share the bytes, but never reuse a tag across different ETag providers.
+		if (getETag) return {compressedBuffer: entry.compressedBuffer}
+		if (entry.compressedEtag === null) {
+			const t0 = performance.now()
+			entry.compressedEtag = computeEtag(entry.compressedBuffer)
+			debugCompression(`computed ETag in ${(performance.now() - t0).toFixed(1)}ms`)
+		}
+		return entry
 	}
 }
 
@@ -59,7 +63,7 @@ const serveBuffer = async (req, res, buf, opt) => {
 			pGzip,
 			'gzip',
 			opt.gzipMaxSize,
-			opt.unmutatedBuffers,
+			opt,
 			gzipCache,
 		)
 	} else if (opt.gzip === false) {
@@ -72,7 +76,7 @@ const serveBuffer = async (req, res, buf, opt) => {
 			pBrotliCompress,
 			'brotli',
 			opt.brotliCompressMaxSize,
-			opt.unmutatedBuffers,
+			opt,
 			brotliCompressCache,
 		)
 	} else if (opt.brotliCompress === false) {
@@ -85,7 +89,7 @@ const serveBuffer = async (req, res, buf, opt) => {
 			pZstdCompress,
 			'zstd',
 			opt.zstdCompressMaxSize,
-			opt.unmutatedBuffers,
+			opt,
 			zstdCompressCache,
 		)
 	} else if (opt.zstdCompress === false) {
